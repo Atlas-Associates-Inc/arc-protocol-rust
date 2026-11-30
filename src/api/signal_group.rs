@@ -15,20 +15,36 @@ use flutter_rust_bridge::frb;
 use libsignal_protocol::*;
 use rand::rngs::OsRng;
 use rand::TryRngCore;
+use zeroize::Zeroize;
 
 use crate::sender_key_store::ArcSenderKeyStore;
+
+const MAX_GROUP_WIRE_BYTES: usize = 262_144;
+
+fn validate_group_wire_len(label: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_GROUP_WIRE_BYTES {
+        return Err(format!(
+            "{label} exceeds max allowed wire size ({} > {MAX_GROUP_WIRE_BYTES})",
+            bytes.len()
+        ));
+    }
+    Ok(())
+}
 
 lazy_static::lazy_static! {
     static ref SENDER_KEY_STORE: Mutex<ArcSenderKeyStore> =
         Mutex::new(ArcSenderKeyStore::new());
 }
 
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    let rt = tokio::runtime::Builder::new_current_thread()
+thread_local! {
+    static LOCAL_RUNTIME: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("Failed to create tokio runtime");
-    rt.block_on(f)
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    LOCAL_RUNTIME.with(|rt| rt.block_on(f))
 }
 
 /// u32 -> DeviceId 変換ヘルパー (libsignal v0.92 以降 `DeviceId::new` 必須、1..=127)
@@ -69,12 +85,17 @@ pub fn create_sender_key_distribution(
 pub fn process_sender_key_distribution(
     sender_id: String,
     sender_device_id: u32,
-    distribution_message_bytes: Vec<u8>,
+    mut distribution_message_bytes: Vec<u8>,
 ) -> Result<(), String> {
+    validate_group_wire_len("SKDM", &distribution_message_bytes).map_err(|e| {
+        distribution_message_bytes.zeroize();
+        e
+    })?;
     let sender_addr = ProtocolAddress::new(sender_id, to_device_id(sender_device_id)?);
 
-    let skdm = SenderKeyDistributionMessage::try_from(distribution_message_bytes.as_slice())
-        .map_err(|e| format!("Invalid SKDM: {e}"))?;
+    let parsed_skdm = SenderKeyDistributionMessage::try_from(distribution_message_bytes.as_slice());
+    distribution_message_bytes.zeroize();
+    let skdm = parsed_skdm.map_err(|e| format!("Invalid SKDM: {e}"))?;
 
     let mut store = SENDER_KEY_STORE
         .lock()
@@ -96,23 +117,29 @@ pub fn group_encrypt(
     sender_id: String,
     sender_device_id: u32,
     distribution_id_bytes: Vec<u8>,
-    plaintext: Vec<u8>,
+    mut plaintext: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
+    validate_group_wire_len("Group plaintext", &plaintext).map_err(|e| {
+        plaintext.zeroize();
+        e
+    })?;
     let sender_addr = ProtocolAddress::new(sender_id, to_device_id(sender_device_id)?);
     let dist_id = uuid_from_bytes(&distribution_id_bytes)?;
 
-    let mut store = SENDER_KEY_STORE
-        .lock()
-        .map_err(|e| format!("Lock error: {e}"))?;
+    let mut store = SENDER_KEY_STORE.lock().map_err(|e| {
+        plaintext.zeroize();
+        format!("Lock error: {e}")
+    })?;
 
-    let ciphertext = block_on(libsignal_protocol::group_encrypt(
+    let encrypt_res = block_on(libsignal_protocol::group_encrypt(
         &mut *store,
         &sender_addr,
         dist_id,
         &plaintext,
         &mut OsRng.unwrap_err(),
-    ))
-    .map_err(|e| format!("Group encrypt failed: {e}"))?;
+    ));
+    plaintext.zeroize();
+    let ciphertext = encrypt_res.map_err(|e| format!("Group encrypt failed: {e}"))?;
 
     Ok(ciphertext.serialized().to_vec())
 }
@@ -124,6 +151,7 @@ pub fn group_decrypt(
     sender_device_id: u32,
     ciphertext: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
+    validate_group_wire_len("Group ciphertext", &ciphertext)?;
     let sender_addr = ProtocolAddress::new(sender_id, to_device_id(sender_device_id)?);
 
     let mut store = SENDER_KEY_STORE
@@ -215,13 +243,18 @@ pub fn import_sender_key(
     sender_id: String,
     sender_device_id: u32,
     distribution_id_bytes: Vec<u8>,
-    record_bytes: Vec<u8>,
+    mut record_bytes: Vec<u8>,
 ) -> Result<(), String> {
+    validate_group_wire_len("Sender key record", &record_bytes).map_err(|e| {
+        record_bytes.zeroize();
+        e
+    })?;
     let sender_addr = ProtocolAddress::new(sender_id, to_device_id(sender_device_id)?);
     let dist_id = uuid_from_bytes(&distribution_id_bytes)?;
 
-    let record = SenderKeyRecord::deserialize(&record_bytes)
-        .map_err(|e| format!("Invalid sender key record: {e}"))?;
+    let parsed = SenderKeyRecord::deserialize(&record_bytes);
+    record_bytes.zeroize();
+    let record = parsed.map_err(|e| format!("Invalid sender key record: {e}"))?;
 
     let mut store = SENDER_KEY_STORE
         .lock()

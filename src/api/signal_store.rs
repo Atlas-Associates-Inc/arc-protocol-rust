@@ -1,6 +1,6 @@
 //! libsignal Store 実装 + セッション確立・暗号化/復号 API
 //!
-//! libsignal v0.92.2 (PQXDH + SPQR Triple Ratchet) にアップグレード済み。
+//! libsignal v0.96.2 (PQXDH + SPQR Triple Ratchet) にアップグレード済み。
 //! 主な変更:
 //! - `PreKeyBundle::new` が 10 引数化、Kyber 必須 (PQXDH 必須、X3DH フォールバック廃止)
 //! - `message_encrypt` / `message_decrypt_prekey` に `local_address` と `now` が追加
@@ -17,6 +17,19 @@ use rand::TryRngCore;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::SystemTime;
+use zeroize::Zeroize;
+
+const MAX_SIGNAL_WIRE_BYTES: usize = 262_144;
+
+fn validate_wire_len(label: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_SIGNAL_WIRE_BYTES {
+        return Err(format!(
+            "{label} exceeds max allowed wire size ({} > {MAX_SIGNAL_WIRE_BYTES})",
+            bytes.len()
+        ));
+    }
+    Ok(())
+}
 
 // ============================================================
 // グローバル状態
@@ -27,14 +40,16 @@ lazy_static::lazy_static! {
     static ref SESSION_MAP: Mutex<HashMap<String, bool>> = Mutex::new(HashMap::new());
 }
 
-/// 内部 async 関数を同期的に実行するヘルパー
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    // single-thread runtime で実行（Send 制約を回避）
-    let rt = tokio::runtime::Builder::new_current_thread()
+thread_local! {
+    static LOCAL_RUNTIME: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("Failed to create tokio runtime");
-    rt.block_on(f)
+}
+
+/// 内部 async 関数を同期的に実行するヘルパー（スレッドローカル Runtime 再利用で高速化）
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    LOCAL_RUNTIME.with(|rt| rt.block_on(f))
 }
 
 /// u32 -> DeviceId 変換ヘルパー (libsignal v0.92 以降 `DeviceId::new` 必須、1..=127)
@@ -52,17 +67,20 @@ fn to_device_id(id: u32) -> Result<DeviceId, String> {
 /// ストアを初期化（アプリ起動時に1回呼ぶ）
 #[frb(sync)]
 pub fn init_signal_store(
-    identity_key_pair_bytes: Vec<u8>,
+    mut identity_key_pair_bytes: Vec<u8>,
     registration_id: u32,
 ) -> Result<(), String> {
-    let identity_key_pair = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice())
-        .map_err(|e| format!("Invalid identity key pair: {e}"))?;
+    let parsed = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice());
+    identity_key_pair_bytes.zeroize();
+    let identity_key_pair = parsed.map_err(|e| format!("Invalid identity key pair: {e}"))?;
 
     let store = InMemSignalProtocolStore::new(identity_key_pair, registration_id)
         .map_err(|e| format!("Failed to create store: {e}"))?;
 
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
+    let mut sessions = SESSION_MAP.lock().map_err(|e| format!("Lock error: {e}"))?;
     *guard = Some(store);
+    sessions.clear();
 
     Ok(())
 }
@@ -72,21 +90,26 @@ pub fn init_signal_store(
 pub fn store_signed_pre_key(
     key_id: u32,
     public_key_bytes: Vec<u8>,
-    private_key_bytes: Vec<u8>,
+    mut private_key_bytes: Vec<u8>,
     signature_bytes: Vec<u8>,
 ) -> Result<(), String> {
+    let public_key = PublicKey::deserialize(&public_key_bytes)
+        .map_err(|e| {
+            private_key_bytes.zeroize();
+            format!("Invalid public key: {e}")
+        })?;
+    let parsed_priv = PrivateKey::deserialize(&private_key_bytes);
+    private_key_bytes.zeroize();
+    let private_key = parsed_priv.map_err(|e| format!("Invalid private key: {e}"))?;
+
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
 
-    let public_key = PublicKey::deserialize(&public_key_bytes)
-        .map_err(|e| format!("Invalid public key: {e}"))?;
-    let private_key = PrivateKey::deserialize(&private_key_bytes)
-        .map_err(|e| format!("Invalid private key: {e}"))?;
     let key_pair = KeyPair::new(public_key, private_key);
 
     let timestamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_secs();
 
     let record = SignedPreKeyRecord::new(
@@ -111,15 +134,20 @@ pub fn store_signed_pre_key(
 pub fn store_one_time_pre_key(
     key_id: u32,
     public_key_bytes: Vec<u8>,
-    private_key_bytes: Vec<u8>,
+    mut private_key_bytes: Vec<u8>,
 ) -> Result<(), String> {
+    let public_key = PublicKey::deserialize(&public_key_bytes)
+        .map_err(|e| {
+            private_key_bytes.zeroize();
+            format!("Invalid public key: {e}")
+        })?;
+    let parsed_priv = PrivateKey::deserialize(&private_key_bytes);
+    private_key_bytes.zeroize();
+    let private_key = parsed_priv.map_err(|e| format!("Invalid private key: {e}"))?;
+
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
 
-    let public_key = PublicKey::deserialize(&public_key_bytes)
-        .map_err(|e| format!("Invalid public key: {e}"))?;
-    let private_key = PrivateKey::deserialize(&private_key_bytes)
-        .map_err(|e| format!("Invalid private key: {e}"))?;
     let key_pair = KeyPair::new(public_key, private_key);
 
     let record = PreKeyRecord::new(PreKeyId::from(key_id), &key_pair);
@@ -183,7 +211,8 @@ pub fn establish_session(
             PublicKey::deserialize(bytes)
                 .map_err(|e| format!("Invalid peer one-time pre key: {e}"))?,
         ),
-        _ => None,
+        (None, None) => None,
+        _ => return Err("One-time prekey id and key must be supplied together".to_string()),
     };
 
     let bundle = PreKeyBundle::new(
@@ -221,12 +250,17 @@ pub fn establish_session(
 
 /// KyberPreKey を Rust ストアに保存（受信側の PQXDH 復号用）
 #[frb(sync)]
-pub fn store_kyber_pre_key(kyber_pre_key_record_bytes: Vec<u8>) -> Result<(), String> {
+pub fn store_kyber_pre_key(mut kyber_pre_key_record_bytes: Vec<u8>) -> Result<(), String> {
+    validate_wire_len("KyberPreKey record", &kyber_pre_key_record_bytes).map_err(|e| {
+        kyber_pre_key_record_bytes.zeroize();
+        e
+    })?;
+    let parsed_record = KyberPreKeyRecord::deserialize(&kyber_pre_key_record_bytes);
+    kyber_pre_key_record_bytes.zeroize();
+    let record = parsed_record.map_err(|e| format!("Invalid KyberPreKey record: {e}"))?;
+
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
-
-    let record = KyberPreKeyRecord::deserialize(&kyber_pre_key_record_bytes)
-        .map_err(|e| format!("Invalid KyberPreKey record: {e}"))?;
 
     let key_id = record
         .id()
@@ -266,16 +300,26 @@ pub fn signal_encrypt(
     own_device_id: u32,
     peer_address: String,
     peer_device_id: u32,
-    plaintext: Vec<u8>,
+    mut plaintext: Vec<u8>,
 ) -> Result<SignalEncryptResult, String> {
+    validate_wire_len("Plaintext", &plaintext).map_err(|e| {
+        plaintext.zeroize();
+        e
+    })?;
     let own_addr = ProtocolAddress::new(own_address, to_device_id(own_device_id)?);
 
-    let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
-    let store = guard.as_mut().ok_or("Store not initialized")?;
+    let mut guard = STORE.lock().map_err(|e| {
+        plaintext.zeroize();
+        format!("Lock error: {e}")
+    })?;
+    let store = guard.as_mut().ok_or_else(|| {
+        plaintext.zeroize();
+        "Store not initialized".to_string()
+    })?;
 
     let peer_addr = ProtocolAddress::new(peer_address, to_device_id(peer_device_id)?);
 
-    let ciphertext = block_on(message_encrypt(
+    let encrypt_res = block_on(message_encrypt(
         &plaintext,
         &peer_addr,
         &own_addr,
@@ -283,8 +327,9 @@ pub fn signal_encrypt(
         &mut store.identity_store,
         SystemTime::now(),
         &mut OsRng.unwrap_err(),
-    ))
-    .map_err(|e| format!("Encryption failed: {e}"))?;
+    ));
+    plaintext.zeroize();
+    let ciphertext = encrypt_res.map_err(|e| format!("Encryption failed: {e}"))?;
 
     let msg_type = ciphertext.message_type() as u8;
     let serialized = ciphertext.serialize().to_vec();
@@ -307,12 +352,13 @@ pub fn signal_decrypt(
     ciphertext: Vec<u8>,
     message_type: u8,
 ) -> Result<Vec<u8>, String> {
+    validate_wire_len("Ciphertext", &ciphertext)?;
     let own_addr = ProtocolAddress::new(own_address, to_device_id(own_device_id)?);
 
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
 
-    let peer_addr = ProtocolAddress::new(peer_address, to_device_id(peer_device_id)?);
+    let peer_addr = ProtocolAddress::new(peer_address.clone(), to_device_id(peer_device_id)?);
 
     let plaintext = if message_type == CiphertextMessageType::PreKey as u8 {
         let msg = PreKeySignalMessage::try_from(ciphertext.as_slice())
@@ -330,7 +376,8 @@ pub fn signal_decrypt(
             &mut OsRng.unwrap_err(),
         ))
         .map_err(|e| format!("PreKey decryption failed: {e}"))?
-    } else {
+        .plaintext
+    } else if message_type == CiphertextMessageType::Whisper as u8 {
         let msg = SignalMessage::try_from(ciphertext.as_slice())
             .map_err(|e| format!("Invalid SignalMessage: {e}"))?;
 
@@ -343,14 +390,28 @@ pub fn signal_decrypt(
             &mut OsRng.unwrap_err(),
         ))
         .map_err(|e| format!("Signal decryption failed: {e}"))?
+    } else {
+        return Err(format!("Unsupported Signal message type: {message_type}"));
     };
 
+    let mut sessions = SESSION_MAP.lock().map_err(|e| format!("Lock error: {e}"))?;
+    sessions.insert(peer_address, true);
     Ok(plaintext)
 }
 
 // ============================================================
 // セッション永続化
 // ============================================================
+
+/// `SessionRecord` が有効な `current_session` を持つか判定する。
+///
+/// libsignal v0.107.0 の `SessionRecord::new_fresh()` は `TahiniSessionManagementState`
+/// を含むため `serialize()` が空 (`vec![]`) ではなく `[26, 0]` (2B) を返す。
+/// `SessionState::remote_registration_id()` は infallible であり、
+/// `SessionRecord::remote_registration_id()` は `current_session.is_some()` のときのみ `Ok` を返す。
+fn has_current_state(record: &SessionRecord) -> bool {
+    record.remote_registration_id().is_ok()
+}
 
 /// セッションレコードをバイト列としてエクスポート
 #[frb(sync)]
@@ -366,7 +427,21 @@ pub fn export_session(
     let session = block_on(SessionStore::load_session(&store.session_store, &peer_addr))
         .map_err(|e| format!("Failed to load session: {e}"))?;
 
-    Ok(session.map(|s| s.serialize().unwrap_or_default()))
+    match session {
+        Some(record) => {
+            if !has_current_state(&record) {
+                return Ok(None);
+            }
+            let bytes = record
+                .serialize()
+                .map_err(|e| format!("Failed to serialize session: {e}"))?;
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(bytes))
+        }
+        None => Ok(None),
+    }
 }
 
 /// バイト列からセッションレコードをインポート
@@ -374,15 +449,26 @@ pub fn export_session(
 pub fn import_session(
     peer_address: String,
     peer_device_id: u32,
-    session_bytes: Vec<u8>,
+    mut session_bytes: Vec<u8>,
 ) -> Result<(), String> {
+    if session_bytes.is_empty() {
+        return Err("Invalid session record: empty bytes".to_string());
+    }
+    validate_wire_len("Session record", &session_bytes).map_err(|e| {
+        session_bytes.zeroize();
+        e
+    })?;
+    let parsed_record = SessionRecord::deserialize(&session_bytes);
+    session_bytes.zeroize();
+    let record = parsed_record.map_err(|e| format!("Invalid session record: {e}"))?;
+    if !has_current_state(&record) {
+        return Err("Invalid session record: missing current state".to_string());
+    }
+
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
 
     let peer_addr = ProtocolAddress::new(peer_address.clone(), to_device_id(peer_device_id)?);
-
-    let record = SessionRecord::deserialize(&session_bytes)
-        .map_err(|e| format!("Invalid session record: {e}"))?;
 
     block_on(SessionStore::store_session(
         &mut store.session_store,
@@ -397,45 +483,46 @@ pub fn import_session(
     Ok(())
 }
 
-/// LOW-4: 全セッションを一括クリア（SESSION_MAP のみ）
+/// 全セッションおよびインメモリストア（Identity / PreKey / Session）を一括クリア
 ///
-/// 主にテスト用途 (setup/teardown) と緊急時の完全リセット。
-/// `delete_signal_session` を全 peer に対して呼ぶより効率的。
-/// InMemSignalProtocolStore のセッションレコード自体には触らないため、
-/// 完全リセットしたい場合は `init_signal_store` で再初期化する経路と組み合わせる。
+/// アカウント切替・全鍵リセット・テスト teardown 時に、前アカウントの秘密鍵・
+/// セッション・TOFU pin が RAM 上の `STORE` に残留するのを防ぐ。
+/// ロック順序は他関数と同じく `STORE` -> `SESSION_MAP` に統一する。
 ///
 /// 戻り値: クリアしたエントリ数
 #[frb(sync)]
 pub fn clear_all_signal_sessions() -> Result<u32, String> {
+    let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let mut sessions = SESSION_MAP.lock().map_err(|e| format!("Lock error: {e}"))?;
+    *guard = None;
     let count = sessions.len() as u32;
     sessions.clear();
     Ok(count)
 }
 
-/// セッションを削除（セッションストア + Identity Store + SESSION_MAP すべてクリア）
+/// セッションを削除（SESSION_MAP + セッションストアの record を空で上書き）
+///
+/// **identity store には触れない**。ピアの Identity Key 信頼情報 (TOFU pin) は
+/// セッション削除では消さない — 消すと再確立時に MITM 検知が効かなくなるため。
+/// identity のリセットが必要な場合は `reset_peer_identity` を明示的に呼ぶ。
 #[frb(sync)]
 pub fn delete_signal_session(peer_address: String) -> Result<(), String> {
+    // Keep both representations atomic using the same lock order as establish/import.
+    let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
+    if let Some(store) = guard.as_mut() {
+        let peer_addr = ProtocolAddress::new(peer_address.clone(), to_device_id(1)?);
+        let empty_session = SessionRecord::new_fresh();
+        block_on(SessionStore::store_session(
+            &mut store.session_store,
+            &peer_addr,
+            &empty_session,
+        ))
+        .map_err(|e| format!("Failed to clear session: {e}"))?;
+    }
+
     // SESSION_MAP からエントリ削除
     let mut sessions = SESSION_MAP.lock().map_err(|e| format!("Lock error: {e}"))?;
     sessions.remove(&peer_address);
-
-    // InMemSignalProtocolStore からセッションレコードも削除
-    let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
-    if let Some(store) = guard.as_mut() {
-        // デバイスID 1 のセッションを削除（Arcは単一デバイスモデル）
-        let peer_addr = ProtocolAddress::new(peer_address.clone(), to_device_id(1)?);
-        // セッションストアから削除（空のセッションで上書き→実質削除）
-        // libsignal の InMemSignalProtocolStore はセッション削除APIがないため、
-        // ストア全体の再初期化時に古いセッションが残らないようにする
-        let _ = block_on(async {
-            // セッションを空で上書きすることで実質削除
-            // Note: InMemSignalProtocolStore は内部 HashMap なので
-            // 次の process_prekey_bundle で新しいセッションが作られる
-            let empty_session = SessionRecord::new_fresh();
-            SessionStore::store_session(&mut store.session_store, &peer_addr, &empty_session).await
-        });
-    }
 
     Ok(())
 }
@@ -463,11 +550,12 @@ pub fn reset_peer_identity(
     ))
     .map_err(|e| format!("Failed to save new identity: {e}"))?;
 
-    // セッションもクリア（新しい鍵で再確立するため）
-    let _ = block_on(async {
+    // セッションもクリア（新しい鍵で再確立するため）— 失敗時は fail-closed
+    block_on(async {
         let empty_session = SessionRecord::new_fresh();
         SessionStore::store_session(&mut store.session_store, &peer_addr, &empty_session).await
-    });
+    })
+    .map_err(|e| format!("Failed to clear session after identity reset: {e}"))?;
 
     let mut sessions = SESSION_MAP.lock().map_err(|e| format!("Lock error: {e}"))?;
     sessions.remove(peer_addr.name());
@@ -482,4 +570,86 @@ pub fn reset_peer_identity(
 pub struct SignalEncryptResult {
     pub ciphertext: Vec<u8>,
     pub message_type: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    lazy_static::lazy_static! {
+        static ref TEST_MUTEX: Mutex<()> = Mutex::new(());
+    }
+
+    fn init_fresh_store_for_test() {
+        let ikp = IdentityKeyPair::generate(&mut OsRng.unwrap_err());
+        init_signal_store(ikp.serialize().to_vec(), 1234).expect("init_signal_store");
+    }
+
+    #[test]
+    fn deleted_or_reset_session_exports_as_none_and_rejects_empty_import() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        init_fresh_store_for_test();
+
+        delete_signal_session("peer_a".into()).expect("delete_signal_session");
+        assert!(!has_signal_session("peer_a".into()));
+        assert_eq!(
+            export_session("peer_a".into(), 1).expect("export_session after delete"),
+            None,
+            "SessionRecord::new_fresh() must never export as Some(vec![])"
+        );
+
+        let peer_ik = IdentityKeyPair::generate(&mut OsRng.unwrap_err());
+        reset_peer_identity("peer_a".into(), peer_ik.public_key().serialize().to_vec())
+            .expect("reset_peer_identity");
+        assert_eq!(
+            export_session("peer_a".into(), 1).expect("export_session after reset"),
+            None,
+            "reset_peer_identity empty session must export as None"
+        );
+
+        assert!(
+            import_session("peer_a".into(), 1, vec![]).is_err(),
+            "empty session bytes must not be imported into SESSION_MAP"
+        );
+        let fresh_serialized = SessionRecord::new_fresh().serialize().expect("serialize fresh");
+        assert!(
+            import_session("peer_a".into(), 1, fresh_serialized).is_err(),
+            "new_fresh() Tahini-only protobuf bytes ([26, 0]) must not be imported"
+        );
+        assert!(!has_signal_session("peer_a".into()));
+    }
+
+    #[test]
+    fn clear_all_signal_sessions_resets_store_and_session_map() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        init_fresh_store_for_test();
+        SESSION_MAP.lock().unwrap().insert("peer_x".into(), true);
+
+        let cleared = clear_all_signal_sessions().expect("clear_all_signal_sessions");
+        assert_eq!(cleared, 1);
+        assert!(!has_signal_session("peer_x".into()));
+        assert!(
+            export_session("peer_x".into(), 1).is_err(),
+            "STORE must be reset to None on clear_all_signal_sessions"
+        );
+    }
+
+    #[test]
+    fn oversized_wire_inputs_fail_closed() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        init_fresh_store_for_test();
+
+        let oversized = vec![0u8; MAX_SIGNAL_WIRE_BYTES + 1];
+        assert!(signal_decrypt(
+            "me".into(),
+            1,
+            "peer".into(),
+            1,
+            oversized.clone(),
+            2
+        )
+        .is_err());
+        assert!(import_session("peer".into(), 1, oversized.clone()).is_err());
+        assert!(store_kyber_pre_key(oversized).is_err());
+    }
 }

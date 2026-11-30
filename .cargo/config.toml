@@ -1,11 +1,9 @@
 # protoc path for Xcode build environment (libsignal requires protobuf compiler)
 [env]
 PROTOC = "/opt/homebrew/bin/protoc"
-# Fix ___chkstk_darwin undefined symbol on iOS
-# pqcrypto-kyber's C code has large stack frames that trigger stack probing,
-# but ___chkstk_darwin is not available on iOS
-CFLAGS_aarch64_apple_ios = "-fno-stack-check -mios-version-min=16.0"
-CFLAGS_aarch64-apple-ios = "-fno-stack-check -mios-version-min=16.0"
+# Keep minimum iOS deployment target aligned with Podfile (16.0).
+CFLAGS_aarch64_apple_ios = "-mios-version-min=16.0"
+CFLAGS_aarch64-apple-ios = "-mios-version-min=16.0"
 
 [target.aarch64-apple-ios]
 rustflags = ["-C", "link-arg=-mios-version-min=16.0"]

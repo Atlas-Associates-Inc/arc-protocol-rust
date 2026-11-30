@@ -2,6 +2,7 @@ use flutter_rust_bridge::frb;
 use libsignal_protocol::*;
 use rand::rngs::OsRng;
 use rand::TryRngCore;
+use zeroize::Zeroize;
 
 /// Signal Protocol の鍵ペアを生成
 ///
@@ -22,11 +23,12 @@ pub fn generate_identity_key_pair() -> SignalKeyPairResult {
 /// Signed PreKey を生成
 #[frb(sync)]
 pub fn generate_signed_pre_key(
-    identity_key_pair_bytes: Vec<u8>,
+    mut identity_key_pair_bytes: Vec<u8>,
     signed_pre_key_id: u32,
 ) -> Result<SignalSignedPreKeyResult, String> {
-    let identity_key_pair = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice())
-        .map_err(|e| format!("Invalid identity key pair: {e}"))?;
+    let parsed = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice());
+    identity_key_pair_bytes.zeroize();
+    let identity_key_pair = parsed.map_err(|e| format!("Invalid identity key pair: {e}"))?;
 
     let signed_pre_key_pair = KeyPair::generate(&mut OsRng.unwrap_err());
     let signature = identity_key_pair
@@ -63,11 +65,12 @@ pub fn generate_one_time_pre_key(pre_key_id: u32) -> SignalKeyPairWithIdResult {
 /// 戻り値: KyberPreKeyRecord のシリアライズバイト列 + 公開鍵 + 署名
 #[frb(sync)]
 pub fn generate_kyber_pre_key(
-    identity_key_pair_bytes: Vec<u8>,
+    mut identity_key_pair_bytes: Vec<u8>,
     kyber_pre_key_id: u32,
 ) -> Result<SignalKyberPreKeyResult, String> {
-    let identity_key_pair = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice())
-        .map_err(|e| format!("Invalid identity key pair: {e}"))?;
+    let parsed = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice());
+    identity_key_pair_bytes.zeroize();
+    let identity_key_pair = parsed.map_err(|e| format!("Invalid identity key pair: {e}"))?;
 
     let kyber_record = KyberPreKeyRecord::generate(
         kem::KeyType::Kyber1024,
@@ -107,9 +110,10 @@ pub fn generate_kyber_pre_key(
 /// Ed25519 ではなく XEdDSA（X25519 鍵で EdDSA 署名を行う方式）。
 /// Signal Protocol の全ての署名はこの方式を使用する。
 #[frb(sync)]
-pub fn xeddsa_sign(identity_key_pair_bytes: Vec<u8>, data: Vec<u8>) -> Result<Vec<u8>, String> {
-    let identity_key_pair = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice())
-        .map_err(|e| format!("Invalid identity key pair: {e}"))?;
+pub fn xeddsa_sign(mut identity_key_pair_bytes: Vec<u8>, data: Vec<u8>) -> Result<Vec<u8>, String> {
+    let parsed = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice());
+    identity_key_pair_bytes.zeroize();
+    let identity_key_pair = parsed.map_err(|e| format!("Invalid identity key pair: {e}"))?;
 
     let signature = identity_key_pair
         .private_key()
@@ -137,7 +141,7 @@ pub fn xeddsa_verify(
 /// libsignal のバージョン情報を返す（疎通確認用）
 #[frb(sync)]
 pub fn signal_protocol_version() -> String {
-    "libsignal-protocol v0.94.1 (PQXDH + SPQR Triple Ratchet + Sender Key)".to_string()
+    "libsignal-protocol v0.107.0 (PQXDH + SPQR Triple Ratchet + Sender Key)".to_string()
 }
 
 // ============================================================
@@ -171,4 +175,337 @@ pub struct SignalKyberPreKeyResult {
     pub public_key: Vec<u8>,
     pub signature: Vec<u8>,
     pub record_bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    async fn build_recipient_store_and_bundle(
+        reg_id: u32,
+        device_id: u8,
+    ) -> (
+        InMemSignalProtocolStore,
+        IdentityKeyPair,
+        PreKeyBundle,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+    ) {
+        let mut rng = OsRng.unwrap_err();
+        let identity = IdentityKeyPair::generate(&mut rng);
+        let mut store = InMemSignalProtocolStore::new(identity, reg_id).expect("create store");
+
+        let spk_id = SignedPreKeyId::from(1u32);
+        let spk_pair = KeyPair::generate(&mut rng);
+        let spk_pub_bytes = spk_pair.public_key.serialize().to_vec();
+        let spk_sig = identity
+            .private_key()
+            .calculate_signature(&spk_pub_bytes, &mut rng)
+            .expect("sign spk")
+            .to_vec();
+        let spk_rec = SignedPreKeyRecord::new(
+            spk_id,
+            Timestamp::from_epoch_millis(1_700_000_000_000),
+            &spk_pair,
+            &spk_sig,
+        );
+
+        let opk_id = PreKeyId::from(10u32);
+        let opk_pair = KeyPair::generate(&mut rng);
+        let opk_rec = PreKeyRecord::new(opk_id, &opk_pair);
+
+        let kyber_id = KyberPreKeyId::from(100u32);
+        let kyber_rec =
+            KyberPreKeyRecord::generate(kem::KeyType::Kyber1024, kyber_id, identity.private_key())
+                .expect("generate kyber1024");
+        let kyber_pub = kyber_rec.key_pair().expect("kyber kp").public_key;
+        let kyber_pub_bytes = kyber_pub.serialize().to_vec();
+        let kyber_sig = kyber_rec.signature().expect("kyber sig").to_vec();
+
+        store
+            .save_signed_pre_key(spk_id, &spk_rec)
+            .await
+            .expect("save spk");
+        store.save_pre_key(opk_id, &opk_rec).await.expect("save opk");
+        store
+            .save_kyber_pre_key(kyber_id, &kyber_rec)
+            .await
+            .expect("save kyber");
+
+        let bundle = PreKeyBundle::new(
+            reg_id,
+            DeviceId::new(device_id).expect("device id"),
+            Some((opk_id, opk_pair.public_key)),
+            spk_id,
+            spk_pair.public_key,
+            spk_sig.clone(),
+            kyber_id,
+            kyber_pub,
+            kyber_sig.clone(),
+            *identity.identity_key(),
+        )
+        .expect("valid bundle");
+
+        (
+            store,
+            identity,
+            bundle,
+            spk_pub_bytes,
+            spk_sig,
+            kyber_pub_bytes,
+            kyber_sig,
+        )
+    }
+
+    #[test]
+    fn ml_kem_1024_key_sizes_and_xeddsa_tamper_rejection() {
+        let id = generate_identity_key_pair();
+        assert_eq!(id.public_key.len(), 33, "X25519 serialized public key must be 33B");
+
+        let spk = generate_signed_pre_key(id.private_key.clone(), 7).expect("spk");
+        assert_eq!(spk.public_key.len(), 33);
+        assert_eq!(spk.signature.len(), 64);
+        assert!(
+            xeddsa_verify(id.public_key.clone(), spk.public_key.clone(), spk.signature.clone())
+                .expect("verify spk")
+        );
+
+        let kyber = generate_kyber_pre_key(id.private_key.clone(), 42).expect("kyber1024");
+        // FIPS 203 ML-KEM-1024 raw public key = 1,568B + 1B libsignal key-type tag = 1,569B
+        assert_eq!(
+            kyber.public_key.len(),
+            1569,
+            "libsignal serialized ML-KEM-1024 public key must be 1,569 bytes"
+        );
+        assert_eq!(kyber.signature.len(), 64);
+        assert!(
+            xeddsa_verify(
+                id.public_key.clone(),
+                kyber.public_key.clone(),
+                kyber.signature.clone()
+            )
+            .expect("verify kyber sig")
+        );
+
+        // Negative 1: 1-bit flip in XEdDSA signature must fail verification
+        let mut bad_sig = kyber.signature.clone();
+        bad_sig[0] ^= 0x01;
+        assert!(
+            !xeddsa_verify(id.public_key.clone(), kyber.public_key.clone(), bad_sig)
+                .expect("verify tampered sig")
+        );
+
+        // Negative 2: 1-bit flip in signed payload must fail verification
+        let mut bad_payload = kyber.public_key.clone();
+        bad_payload[100] ^= 0x80;
+        assert!(
+            !xeddsa_verify(id.public_key, bad_payload, kyber.signature)
+                .expect("verify tampered payload")
+        );
+    }
+
+    #[test]
+    fn pqxdh_double_ratchet_roundtrip_and_negative_vectors() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+
+        rt.block_on(async {
+            let mut rng = OsRng.unwrap_err();
+            let alice_id = IdentityKeyPair::generate(&mut rng);
+            let mut alice_store =
+                InMemSignalProtocolStore::new(alice_id, 1001).expect("alice store");
+            let alice_addr =
+                ProtocolAddress::new("alice".to_string(), DeviceId::new(1).expect("dev"));
+            let bob_addr = ProtocolAddress::new("bob".to_string(), DeviceId::new(1).expect("dev"));
+
+            let (
+                mut bob_store,
+                bob_id,
+                bob_bundle,
+                bob_spk_bytes,
+                bob_spk_sig,
+                bob_kyber_bytes,
+                bob_kyber_sig,
+            ) = build_recipient_store_and_bundle(2002, 1).await;
+
+            // Negative A: Tampered SignedPreKey XEdDSA signature MUST fail process_prekey_bundle
+            let mut tampered_spk_sig = bob_spk_sig.clone();
+            tampered_spk_sig[3] ^= 0x01;
+            let bad_spk_bundle = PreKeyBundle::new(
+                2002,
+                DeviceId::new(1).unwrap(),
+                None,
+                SignedPreKeyId::from(1u32),
+                PublicKey::deserialize(&bob_spk_bytes).unwrap(),
+                tampered_spk_sig,
+                KyberPreKeyId::from(100u32),
+                kem::PublicKey::deserialize(&bob_kyber_bytes).unwrap(),
+                bob_kyber_sig.clone(),
+                *bob_id.identity_key(),
+            )
+            .unwrap();
+            assert!(
+                process_prekey_bundle(
+                    &bob_addr,
+                    &alice_addr,
+                    &mut alice_store.session_store,
+                    &mut alice_store.identity_store,
+                    &bad_spk_bundle,
+                    SystemTime::now(),
+                    &mut rng,
+                )
+                .await
+                .is_err(),
+                "Tampered SignedPreKey signature must be rejected"
+            );
+
+            // Negative B: Tampered ML-KEM-1024 KyberPreKey signature MUST fail process_prekey_bundle
+            let mut tampered_kyber_sig = bob_kyber_sig.clone();
+            tampered_kyber_sig[17] ^= 0x04;
+            let bad_kyber_bundle = PreKeyBundle::new(
+                2002,
+                DeviceId::new(1).unwrap(),
+                None,
+                SignedPreKeyId::from(1u32),
+                PublicKey::deserialize(&bob_spk_bytes).unwrap(),
+                bob_spk_sig,
+                KyberPreKeyId::from(100u32),
+                kem::PublicKey::deserialize(&bob_kyber_bytes).unwrap(),
+                tampered_kyber_sig,
+                *bob_id.identity_key(),
+            )
+            .unwrap();
+            assert!(
+                process_prekey_bundle(
+                    &bob_addr,
+                    &alice_addr,
+                    &mut alice_store.session_store,
+                    &mut alice_store.identity_store,
+                    &bad_kyber_bundle,
+                    SystemTime::now(),
+                    &mut rng,
+                )
+                .await
+                .is_err(),
+                "Tampered ML-KEM-1024 PreKey signature must be rejected"
+            );
+
+            // Positive: Valid PQXDH bundle establishes hybrid post-quantum session
+            process_prekey_bundle(
+                &bob_addr,
+                &alice_addr,
+                &mut alice_store.session_store,
+                &mut alice_store.identity_store,
+                &bob_bundle,
+                SystemTime::now(),
+                &mut rng,
+            )
+            .await
+            .expect("valid PQXDH bundle must succeed");
+
+            let plaintext = b"Arc PQXDH + Double Ratchet sovereign test vector";
+            let ct = message_encrypt(
+                plaintext,
+                &bob_addr,
+                &alice_addr,
+                &mut alice_store.session_store,
+                &mut alice_store.identity_store,
+                SystemTime::now(),
+                &mut rng,
+            )
+            .await
+            .expect("encrypt prekey message");
+            assert_eq!(ct.message_type(), CiphertextMessageType::PreKey);
+
+            // Negative C: Tampered PreKeySignalMessage ciphertext MUST fail decryption
+            let mut tampered_wire = ct.serialize().to_vec();
+            let last_idx = tampered_wire.len() - 1;
+            tampered_wire[last_idx] ^= 0x01;
+            if let Ok(bad_pk_msg) = PreKeySignalMessage::try_from(tampered_wire.as_slice()) {
+                assert!(
+                    message_decrypt_prekey(
+                        &bad_pk_msg,
+                        &alice_addr,
+                        &bob_addr,
+                        &mut bob_store.session_store,
+                        &mut bob_store.identity_store,
+                        &mut bob_store.pre_key_store,
+                        &bob_store.signed_pre_key_store,
+                        &mut bob_store.kyber_pre_key_store,
+                        &mut rng,
+                    )
+                    .await
+                    .is_err(),
+                    "Tampered PreKeySignalMessage must fail MAC/KEM authentication"
+                );
+            }
+
+            // Positive: Bob decrypts Alice's PQXDH PreKey message and replies via Double Ratchet
+            let pk_msg = PreKeySignalMessage::try_from(ct.serialize()).expect("parse prekey msg");
+            let bob_pt = message_decrypt_prekey(
+                &pk_msg,
+                &alice_addr,
+                &bob_addr,
+                &mut bob_store.session_store,
+                &mut bob_store.identity_store,
+                &mut bob_store.pre_key_store,
+                &bob_store.signed_pre_key_store,
+                &mut bob_store.kyber_pre_key_store,
+                &mut rng,
+            )
+            .await
+            .expect("bob decrypt prekey");
+            assert_eq!(bob_pt.plaintext.as_slice(), plaintext);
+
+            let reply_pt = b"Bob ratchet reply";
+            let reply_ct = message_encrypt(
+                reply_pt,
+                &alice_addr,
+                &bob_addr,
+                &mut bob_store.session_store,
+                &mut bob_store.identity_store,
+                SystemTime::now(),
+                &mut rng,
+            )
+            .await
+            .expect("bob encrypt reply");
+            assert_eq!(reply_ct.message_type(), CiphertextMessageType::Whisper);
+
+            let sig_msg = SignalMessage::try_from(reply_ct.serialize()).expect("parse whisper");
+            let alice_pt = message_decrypt_signal(
+                &sig_msg,
+                &bob_addr,
+                &alice_addr,
+                &mut alice_store.session_store,
+                &mut alice_store.identity_store,
+                &mut rng,
+            )
+            .await
+            .expect("alice decrypt reply");
+            assert_eq!(alice_pt.as_slice(), reply_pt);
+
+            // Negative D: MITM Identity Key swap after TOFU pin MUST be rejected
+            let (_mallory_store, _mallory_id, mallory_bundle, _, _, _, _) =
+                build_recipient_store_and_bundle(9999, 1).await;
+            assert!(
+                process_prekey_bundle(
+                    &bob_addr,
+                    &alice_addr,
+                    &mut alice_store.session_store,
+                    &mut alice_store.identity_store,
+                    &mallory_bundle,
+                    SystemTime::now(),
+                    &mut rng,
+                )
+                .await
+                .is_err(),
+                "MITM identity swap on pinned peer must fail with UntrustedIdentity"
+            );
+        });
+    }
 }
