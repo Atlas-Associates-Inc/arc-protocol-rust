@@ -405,7 +405,7 @@ pub fn signal_decrypt(
 
 /// `SessionRecord` が有効な `current_session` を持つか判定する。
 ///
-/// libsignal v0.107.0 の `SessionRecord::new_fresh()` は `TahiniSessionManagementState`
+/// libsignal v0.107.0+ (`v0.108.7`) の `SessionRecord::new_fresh()` は `TahiniSessionManagementState`
 /// を含むため `serialize()` が空 (`vec![]`) ではなく `[26, 0]` (2B) を返す。
 /// `SessionState::remote_registration_id()` は infallible であり、
 /// `SessionRecord::remote_registration_id()` は `current_session.is_some()` のときのみ `Ok` を返す。

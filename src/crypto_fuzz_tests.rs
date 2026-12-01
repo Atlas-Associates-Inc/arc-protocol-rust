@@ -1,5 +1,5 @@
 //! Stateful property-based and parallel multi-core fuzzing suite for
-//! Arc's Rust crypto core (`libsignal-protocol v0.107.0`: PQXDH + SPQR Triple
+//! Arc's Rust crypto core (`libsignal-protocol v0.108.7`: PQXDH + SPQR Triple
 //! Ratchet + `ArcSenderKeyStore`).
 //!
 //! Kept outside `crate::api` so `flutter_rust_bridge` never scans test code.

@@ -8,7 +8,7 @@ A thin, faithful Rust binding over the [Signal Protocol](https://signal.org/docs
 <br/>
 
 [![Rust](https://img.shields.io/badge/Rust-Edition_2021-000000?style=for-the-badge&logo=rust&logoColor=FF9580)](https://www.rust-lang.org)
-[![Signal Protocol](https://img.shields.io/badge/Signal_Protocol-libsignal_v0.107.0-3A76F0?style=for-the-badge&logo=signal&logoColor=white)](https://github.com/signalapp/libsignal)
+[![Signal Protocol](https://img.shields.io/badge/Signal_Protocol-libsignal_v0.108.7-3A76F0?style=for-the-badge&logo=signal&logoColor=white)](https://github.com/signalapp/libsignal)
 [![flutter_rust_bridge](https://img.shields.io/badge/FFI-flutter__rust__bridge_2.12-02569B?style=for-the-badge&logo=flutter&logoColor=white)](https://github.com/fzyzcjy/flutter_rust_bridge)
 [![License](https://img.shields.io/badge/License-AGPL_3.0-A42E2B?style=for-the-badge&logo=gnu&logoColor=white)](LICENSE)
 
@@ -28,7 +28,7 @@ A thin, faithful Rust binding over the [Signal Protocol](https://signal.org/docs
 ## 📖 What this is
 
 A thin, faithful binding over the **Signal Protocol** via
-[libsignal](https://github.com/signalapp/libsignal) (`v0.107.0`), exposed to the
+[libsignal](https://github.com/signalapp/libsignal) (`v0.108.7`), exposed to the
 Arc client (Flutter) through [`flutter_rust_bridge`](https://github.com/fzyzcjy/flutter_rust_bridge).
 Every E2EE operation is delegated to libsignal — this crate adds **no
 cryptographic primitives of its own**, enforces **256 KiB** (`262,144`-byte) wire
@@ -57,7 +57,7 @@ Flutter FFI surface with bounded wire deserialization and explicit memory zeroiz
 | | Component | Version | Role |
 |--|-----------|---------|------|
 | <img src="https://cdn.simpleicons.org/rust/E43717" width="18"/> | **Rust** | Edition 2021 | Memory-safe crypto core — `cdylib` + `staticlib` (`lto = "thin"`, `strip = "symbols"`) |
-| <img src="https://cdn.simpleicons.org/signal/3A76F0" width="18"/> | **libsignal-protocol** | `v0.107.0` | Signal Protocol implementation (PQXDH / SPQR / Double Ratchet / Sender Keys) |
+| <img src="https://cdn.simpleicons.org/signal/3A76F0" width="18"/> | **libsignal-protocol** | `v0.108.7` | Signal Protocol implementation (PQXDH / SPQR / Double Ratchet / Sender Keys) |
 | <img src="https://cdn.simpleicons.org/flutter/02569B" width="18"/> | **flutter_rust_bridge** | `2.12.0` | Type-safe Dart ⇄ Rust FFI codegen |
 | <img src="https://cdn.simpleicons.org/tokio/8A2BE2" width="18"/> | **tokio** | `1.x` (`rt`) | Async runtime for libsignal store traits |
 | <img src="https://cdn.simpleicons.org/rust/E43717" width="18"/> | **zeroize** | `1.9` | Secret buffer zeroization across FFI parse & error paths |

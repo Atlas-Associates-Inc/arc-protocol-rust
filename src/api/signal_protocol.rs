@@ -141,7 +141,7 @@ pub fn xeddsa_verify(
 /// libsignal のバージョン情報を返す（疎通確認用）
 #[frb(sync)]
 pub fn signal_protocol_version() -> String {
-    "libsignal-protocol v0.107.0 (PQXDH + SPQR Triple Ratchet + Sender Key)".to_string()
+    "libsignal-protocol v0.108.7 (PQXDH + SPQR Triple Ratchet + Sender Key)".to_string()
 }
 
 // ============================================================
