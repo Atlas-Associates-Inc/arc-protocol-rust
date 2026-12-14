@@ -312,6 +312,8 @@ fn uuid_from_bytes(bytes: &[u8]) -> Result<uuid::Uuid, String> {
 mod tests {
     use super::*;
 
+    static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn dist_id_bytes_for(label: &str) -> Vec<u8> {
         // テスト用 16-byte UUID (label 先頭を埋め、UUID v5 風に整形)
         let mut bytes = [0u8; 16];
@@ -325,6 +327,7 @@ mod tests {
 
     #[test]
     fn delete_sender_key_removes_existing_entry() {
+        let _guard = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         reset_sender_key_store().expect("reset");
         let dist = dist_id_bytes_for("group_test_001");
 
@@ -346,6 +349,7 @@ mod tests {
 
     #[test]
     fn delete_sender_key_returns_false_for_nonexistent() {
+        let _guard = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         reset_sender_key_store().expect("reset");
         let dist = dist_id_bytes_for("group_test_002");
 
@@ -356,6 +360,7 @@ mod tests {
 
     #[test]
     fn delete_then_recreate_yields_fresh_chain_key() {
+        let _guard = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         // Forward Secrecy: 削除 → 再作成で SKDM (chain key を含む) が新規生成されることを確認
         reset_sender_key_store().expect("reset");
         let dist = dist_id_bytes_for("group_test_003");

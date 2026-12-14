@@ -1247,7 +1247,7 @@ dependencies = [
 [[package]]
 name = "libsignal-core"
 version = "0.1.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.108.7#68ba4f58a6c41553ac31c955d34d961b181e062b"
+source = "git+https://github.com/signalapp/libsignal?tag=v0.109.3#ed4fb2a9f2d5b531db2bc16ecf047533aad185f1"
 dependencies = [
  "curve25519-dalek",
  "derive_more",
@@ -1266,7 +1266,7 @@ dependencies = [
 [[package]]
 name = "libsignal-debug"
 version = "0.1.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.108.7#68ba4f58a6c41553ac31c955d34d961b181e062b"
+source = "git+https://github.com/signalapp/libsignal?tag=v0.109.3#ed4fb2a9f2d5b531db2bc16ecf047533aad185f1"
 dependencies = [
  "cfg-if",
 ]
@@ -1274,7 +1274,7 @@ dependencies = [
 [[package]]
 name = "libsignal-protocol"
 version = "0.1.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.108.7#68ba4f58a6c41553ac31c955d34d961b181e062b"
+source = "git+https://github.com/signalapp/libsignal?tag=v0.109.3#ed4fb2a9f2d5b531db2bc16ecf047533aad185f1"
 dependencies = [
  "aes",
  "aes-gcm-siv",
@@ -1906,9 +1906,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -1954,7 +1954,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "signal-crypto"
 version = "0.1.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.108.7#68ba4f58a6c41553ac31c955d34d961b181e062b"
+source = "git+https://github.com/signalapp/libsignal?tag=v0.109.3#ed4fb2a9f2d5b531db2bc16ecf047533aad185f1"
 dependencies = [
  "aes",
  "cbc",
@@ -2051,7 +2051,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys",

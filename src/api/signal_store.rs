@@ -16,10 +16,73 @@ use rand::rngs::OsRng;
 use rand::TryRngCore;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroize;
 
 const MAX_SIGNAL_WIRE_BYTES: usize = 262_144;
+const SIGNAL_PAD_MAGIC: &[u8; 8] = b"ARCPAD\x01\x00";
+const SIGNAL_MIN_PADDED_BYTES: usize = 256;
+const TIMESTAMP_BUCKET_SECS: u64 = 60;
+const PEER_STRIPE_COUNT: usize = 64;
+
+fn coarsened_session_timestamp() -> SystemTime {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| (d.as_secs() / TIMESTAMP_BUCKET_SECS) * TIMESTAMP_BUCKET_SECS)
+        .unwrap_or(0);
+    UNIX_EPOCH + Duration::from_secs(secs)
+}
+
+fn pad_signal_plaintext_iso7816(plain: &[u8]) -> Result<Vec<u8>, String> {
+    let min_needed = SIGNAL_PAD_MAGIC
+        .len()
+        .checked_add(plain.len())
+        .and_then(|v| v.checked_add(1))
+        .ok_or_else(|| "Plaintext size overflow".to_string())?;
+    if min_needed > MAX_SIGNAL_WIRE_BYTES {
+        return Err(format!(
+            "Plaintext with ISO/IEC 7816-4 padding exceeds max allowed wire size ({min_needed} > {MAX_SIGNAL_WIRE_BYTES})"
+        ));
+    }
+    let next_pow2 = min_needed.max(SIGNAL_MIN_PADDED_BYTES).next_power_of_two();
+    let target_len = next_pow2.min(MAX_SIGNAL_WIRE_BYTES);
+    let mut padded = vec![0u8; target_len];
+    padded[..SIGNAL_PAD_MAGIC.len()].copy_from_slice(SIGNAL_PAD_MAGIC);
+    padded[SIGNAL_PAD_MAGIC.len()..SIGNAL_PAD_MAGIC.len() + plain.len()].copy_from_slice(plain);
+    padded[SIGNAL_PAD_MAGIC.len() + plain.len()] = 0x80;
+    Ok(padded)
+}
+
+fn unpad_signal_plaintext_iso7816(mut raw: Vec<u8>) -> Result<Vec<u8>, String> {
+    if !raw.starts_with(SIGNAL_PAD_MAGIC) {
+        return Ok(raw);
+    }
+    let prefix_len = SIGNAL_PAD_MAGIC.len();
+    let mut idx = raw.len();
+    while idx > prefix_len {
+        idx -= 1;
+        match raw[idx] {
+            0x00 => continue,
+            0x80 => {
+                let out = raw[prefix_len..idx].to_vec();
+                raw.zeroize();
+                return Ok(out);
+            }
+            _ => break,
+        }
+    }
+    raw.zeroize();
+    Err("Malformed ISO/IEC 7816-4 Signal plaintext padding".to_string())
+}
+
+fn peer_stripe_index(peer_address: &str) -> usize {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in peer_address.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (h as usize) % PEER_STRIPE_COUNT
+}
 
 fn validate_wire_len(label: &str, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > MAX_SIGNAL_WIRE_BYTES {
@@ -38,6 +101,7 @@ fn validate_wire_len(label: &str, bytes: &[u8]) -> Result<(), String> {
 lazy_static::lazy_static! {
     static ref STORE: Mutex<Option<InMemSignalProtocolStore>> = Mutex::new(None);
     static ref SESSION_MAP: Mutex<HashMap<String, bool>> = Mutex::new(HashMap::new());
+    static ref PEER_STRIPES: Vec<Mutex<()>> = (0..PEER_STRIPE_COUNT).map(|_| Mutex::new(())).collect();
 }
 
 thread_local! {
@@ -191,6 +255,9 @@ pub fn establish_session(
     peer_kyber_pre_key_bytes: Vec<u8>,
     peer_kyber_pre_key_signature: Vec<u8>,
 ) -> Result<(), String> {
+    let _peer_stripe = PEER_STRIPES[peer_stripe_index(&peer_address)]
+        .lock()
+        .map_err(|e| format!("Peer lock error: {e}"))?;
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
 
@@ -237,7 +304,7 @@ pub fn establish_session(
         &mut store.session_store,
         &mut store.identity_store,
         &bundle,
-        SystemTime::now(),
+        coarsened_session_timestamp(),
         &mut OsRng.unwrap_err(),
     ))
     .map_err(|e| format!("Failed to process prekey bundle: {e}"))?;
@@ -302,33 +369,31 @@ pub fn signal_encrypt(
     peer_device_id: u32,
     mut plaintext: Vec<u8>,
 ) -> Result<SignalEncryptResult, String> {
-    validate_wire_len("Plaintext", &plaintext).map_err(|e| {
-        plaintext.zeroize();
-        e
-    })?;
+    let padded_res = pad_signal_plaintext_iso7816(&plaintext);
+    plaintext.zeroize();
+    let mut padded_plaintext = zeroize::Zeroizing::new(padded_res?);
     let own_addr = ProtocolAddress::new(own_address, to_device_id(own_device_id)?);
 
-    let mut guard = STORE.lock().map_err(|e| {
-        plaintext.zeroize();
-        format!("Lock error: {e}")
-    })?;
-    let store = guard.as_mut().ok_or_else(|| {
-        plaintext.zeroize();
-        "Store not initialized".to_string()
-    })?;
+    let _peer_stripe = PEER_STRIPES[peer_stripe_index(&peer_address)]
+        .lock()
+        .map_err(|e| format!("Peer lock error: {e}"))?;
+    let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
+    let store = guard
+        .as_mut()
+        .ok_or_else(|| "Store not initialized".to_string())?;
 
     let peer_addr = ProtocolAddress::new(peer_address, to_device_id(peer_device_id)?);
 
     let encrypt_res = block_on(message_encrypt(
-        &plaintext,
+        &padded_plaintext,
         &peer_addr,
         &own_addr,
         &mut store.session_store,
         &mut store.identity_store,
-        SystemTime::now(),
+        coarsened_session_timestamp(),
         &mut OsRng.unwrap_err(),
     ));
-    plaintext.zeroize();
+    padded_plaintext.zeroize();
     let ciphertext = encrypt_res.map_err(|e| format!("Encryption failed: {e}"))?;
 
     let msg_type = ciphertext.message_type() as u8;
@@ -355,12 +420,15 @@ pub fn signal_decrypt(
     validate_wire_len("Ciphertext", &ciphertext)?;
     let own_addr = ProtocolAddress::new(own_address, to_device_id(own_device_id)?);
 
+    let _peer_stripe = PEER_STRIPES[peer_stripe_index(&peer_address)]
+        .lock()
+        .map_err(|e| format!("Peer lock error: {e}"))?;
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
 
     let peer_addr = ProtocolAddress::new(peer_address.clone(), to_device_id(peer_device_id)?);
 
-    let plaintext = if message_type == CiphertextMessageType::PreKey as u8 {
+    let raw_plaintext = if message_type == CiphertextMessageType::PreKey as u8 {
         let msg = PreKeySignalMessage::try_from(ciphertext.as_slice())
             .map_err(|e| format!("Invalid PreKeySignalMessage: {e}"))?;
 
@@ -394,6 +462,7 @@ pub fn signal_decrypt(
         return Err(format!("Unsupported Signal message type: {message_type}"));
     };
 
+    let plaintext = unpad_signal_plaintext_iso7816(raw_plaintext)?;
     let mut sessions = SESSION_MAP.lock().map_err(|e| format!("Lock error: {e}"))?;
     sessions.insert(peer_address, true);
     Ok(plaintext)
@@ -405,7 +474,7 @@ pub fn signal_decrypt(
 
 /// `SessionRecord` が有効な `current_session` を持つか判定する。
 ///
-/// libsignal v0.107.0+ (`v0.108.7`) の `SessionRecord::new_fresh()` は `TahiniSessionManagementState`
+/// libsignal v0.107.0+ (`v0.108.8`) の `SessionRecord::new_fresh()` は `TahiniSessionManagementState`
 /// を含むため `serialize()` が空 (`vec![]`) ではなく `[26, 0]` (2B) を返す。
 /// `SessionState::remote_registration_id()` は infallible であり、
 /// `SessionRecord::remote_registration_id()` は `current_session.is_some()` のときのみ `Ok` を返す。
@@ -651,5 +720,29 @@ mod tests {
         .is_err());
         assert!(import_session("peer".into(), 1, oversized.clone()).is_err());
         assert!(store_kyber_pre_key(oversized).is_err());
+    }
+
+    #[test]
+    fn iso7816_geometric_padding_equalizes_buckets_and_coarsens_time() {
+        let short = pad_signal_plaintext_iso7816(b"ok").expect("pad short");
+        let medium = pad_signal_plaintext_iso7816(&[0x41u8; 180]).expect("pad medium");
+        assert_eq!(short.len(), 256);
+        assert_eq!(medium.len(), 256);
+        assert_eq!(unpad_signal_plaintext_iso7816(short).unwrap(), b"ok");
+        assert_eq!(unpad_signal_plaintext_iso7816(medium).unwrap(), vec![0x41u8; 180]);
+
+        let large = pad_signal_plaintext_iso7816(&[0x42u8; 300]).expect("pad large");
+        assert_eq!(large.len(), 512);
+        assert_eq!(unpad_signal_plaintext_iso7816(large).unwrap(), vec![0x42u8; 300]);
+
+        let mut bad = SIGNAL_PAD_MAGIC.to_vec();
+        bad.extend_from_slice(b"corrupt_no_marker");
+        assert!(unpad_signal_plaintext_iso7816(bad).is_err());
+
+        let bucket_secs = coarsened_session_timestamp()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(bucket_secs % TIMESTAMP_BUCKET_SECS, 0);
     }
 }
