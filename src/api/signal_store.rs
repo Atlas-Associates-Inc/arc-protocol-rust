@@ -482,6 +482,10 @@ fn has_current_state(record: &SessionRecord) -> bool {
     record.remote_registration_id().is_ok()
 }
 
+fn has_any_session_state(record: &SessionRecord) -> bool {
+    has_current_state(record) || record.archived_session_count() > 0
+}
+
 /// セッションレコードをバイト列としてエクスポート
 #[frb(sync)]
 pub fn export_session(
@@ -498,7 +502,7 @@ pub fn export_session(
 
     match session {
         Some(record) => {
-            if !has_current_state(&record) {
+            if !has_any_session_state(&record) {
                 return Ok(None);
             }
             let bytes = record
@@ -530,8 +534,8 @@ pub fn import_session(
     let parsed_record = SessionRecord::deserialize(&session_bytes);
     session_bytes.zeroize();
     let record = parsed_record.map_err(|e| format!("Invalid session record: {e}"))?;
-    if !has_current_state(&record) {
-        return Err("Invalid session record: missing current state".to_string());
+    if !has_any_session_state(&record) {
+        return Err("Invalid session record: missing session state".to_string());
     }
 
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
@@ -547,7 +551,11 @@ pub fn import_session(
     .map_err(|e| format!("Failed to store session: {e}"))?;
 
     let mut sessions = SESSION_MAP.lock().map_err(|e| format!("Lock error: {e}"))?;
-    sessions.insert(peer_address, true);
+    if has_current_state(&record) {
+        sessions.insert(peer_address, true);
+    } else {
+        sessions.remove(&peer_address);
+    }
 
     Ok(())
 }
@@ -567,6 +575,44 @@ pub fn clear_all_signal_sessions() -> Result<u32, String> {
     let count = sessions.len() as u32;
     sessions.clear();
     Ok(count)
+}
+
+/// アクティブな送信セッションを Tahini `previous_sessions` へ退避し、次回送信で新規 PQXDH 確立を促す
+///
+/// `delete_signal_session` と異なり、旧ラチェット状態を `SessionRecord` 内の `previous_sessions`
+/// リングバッファに保持するため、相手が旧セッションで暗号化して送信中だった遅延メッセージも復号できる。
+/// チャット完全削除・Identity Key 変更・破損 blob 隔離時は本関数ではなく `delete_signal_session` を使う。
+#[frb(sync)]
+pub fn archive_signal_session(peer_address: String) -> Result<bool, String> {
+    let _peer_stripe = PEER_STRIPES[peer_stripe_index(&peer_address)]
+        .lock()
+        .map_err(|e| format!("Peer lock error: {e}"))?;
+    let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
+    let mut archived = false;
+    if let Some(store) = guard.as_mut() {
+        let peer_addr = ProtocolAddress::new(peer_address.clone(), to_device_id(1)?);
+        if let Some(mut record) = block_on(SessionStore::load_session(&store.session_store, &peer_addr))
+            .map_err(|e| format!("Failed to load session for archive: {e}"))?
+        {
+            if has_current_state(&record) {
+                record
+                    .archive_current_state()
+                    .map_err(|e| format!("Failed to archive session state: {e}"))?;
+                block_on(SessionStore::store_session(
+                    &mut store.session_store,
+                    &peer_addr,
+                    &record,
+                ))
+                .map_err(|e| format!("Failed to persist archived session: {e}"))?;
+                archived = true;
+            } else if record.archived_session_count() > 0 {
+                archived = true;
+            }
+        }
+    }
+    let mut sessions = SESSION_MAP.lock().map_err(|e| format!("Lock error: {e}"))?;
+    sessions.remove(&peer_address);
+    Ok(archived)
 }
 
 /// セッションを削除（SESSION_MAP + セッションストアの record を空で上書き）
@@ -744,5 +790,115 @@ mod tests {
             .unwrap()
             .as_secs();
         assert_eq!(bucket_secs % TIMESTAMP_BUCKET_SECS, 0);
+    }
+
+    #[test]
+    fn archived_session_exports_imports_and_decrypts_inflight_whisper() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let alice_ikp = IdentityKeyPair::generate(&mut OsRng.unwrap_err());
+        let alice_reg = 1001u32;
+        let bob_ikp = IdentityKeyPair::generate(&mut OsRng.unwrap_err());
+        let bob_reg = 2002u32;
+
+        // Bob generates SignedPreKey, OTPK, and KyberPreKey
+        let bob_spk = crate::api::signal_protocol::generate_signed_pre_key(
+            bob_ikp.serialize().to_vec(),
+            7,
+        )
+        .expect("bob spk");
+        let bob_otpk = crate::api::signal_protocol::generate_one_time_pre_key(11);
+        let bob_kyber = crate::api::signal_protocol::generate_kyber_pre_key(
+            bob_ikp.serialize().to_vec(),
+            9,
+        )
+        .expect("bob kyber");
+
+        // Alice establishes session with Bob and sends PreKey message
+        init_signal_store(alice_ikp.serialize().to_vec(), alice_reg).expect("init alice");
+        establish_session(
+            "alice".into(),
+            1,
+            "bob".into(),
+            1,
+            bob_reg,
+            bob_ikp.public_key().serialize().to_vec(),
+            bob_spk.key_id,
+            bob_spk.public_key.clone(),
+            bob_spk.signature.clone(),
+            Some(bob_otpk.key_id),
+            Some(bob_otpk.public_key.clone()),
+            bob_kyber.key_id,
+            bob_kyber.public_key.clone(),
+            bob_kyber.signature.clone(),
+        )
+        .expect("alice establish");
+        let msg1 = signal_encrypt(
+            "alice".into(),
+            1,
+            "bob".into(),
+            1,
+            b"hello-pqxdh".to_vec(),
+        )
+        .expect("alice encrypt 1");
+        let msg_inflight = signal_encrypt(
+            "alice".into(),
+            1,
+            "bob".into(),
+            1,
+            b"inflight-before-reset".to_vec(),
+        )
+        .expect("alice encrypt inflight");
+
+        // Bob initializes store, installs prekeys, and decrypts msg1 (creating session with Alice)
+        init_signal_store(bob_ikp.serialize().to_vec(), bob_reg).expect("init bob");
+        store_signed_pre_key(
+            bob_spk.key_id,
+            bob_spk.public_key,
+            bob_spk.private_key,
+            bob_spk.signature,
+        )
+        .expect("store bob spk");
+        store_one_time_pre_key(bob_otpk.key_id, bob_otpk.public_key, bob_otpk.private_key)
+            .expect("store bob otpk");
+        store_kyber_pre_key(bob_kyber.record_bytes).expect("store bob kyber");
+
+        let plain1 = signal_decrypt(
+            "bob".into(),
+            1,
+            "alice".into(),
+            1,
+            msg1.ciphertext,
+            msg1.message_type,
+        )
+        .expect("bob decrypt 1");
+        assert_eq!(plain1, b"hello-pqxdh");
+        assert!(has_signal_session("alice".into()));
+
+        // Bob archives current session instead of destroying it
+        assert!(archive_signal_session("alice".into()).expect("archive"));
+        assert!(!has_signal_session("alice".into()));
+
+        // Archived record exports cleanly and survives store re-init + import
+        let exported = export_session("alice".into(), 1)
+            .expect("export archived")
+            .expect("archived bytes must be Some");
+        init_signal_store(bob_ikp.serialize().to_vec(), bob_reg).expect("reinit bob");
+        import_session("alice".into(), 1, exported).expect("import archived");
+        assert!(
+            !has_signal_session("alice".into()),
+            "archived-only import must not mark SESSION_MAP active"
+        );
+
+        // Bob can STILL decrypt Alice's in-flight Whisper message!
+        let plain_inflight = signal_decrypt(
+            "bob".into(),
+            1,
+            "alice".into(),
+            1,
+            msg_inflight.ciphertext,
+            msg_inflight.message_type,
+        )
+        .expect("bob decrypt inflight on archived session");
+        assert_eq!(plain_inflight, b"inflight-before-reset");
     }
 }

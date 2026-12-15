@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1494449296;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 658638714;
 
 // Section: executor
 
@@ -46,6 +46,36 @@ flutter_rust_bridge::frb_generated_default_handler!();
 
 // Section: wire_funcs
 
+fn wire__crate__api__signal_store__archive_signal_session_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "archive_signal_session",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_peer_address = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, String>((move || {
+                let output_ok = crate::api::signal_store::archive_signal_session(api_peer_address)?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__sovereign_vault_cdr__cdr_sanitize_image_bytes_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1567,7 +1597,7 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        20 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1580,116 +1610,119 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__api__sovereign_vault_cdr__cdr_sanitize_image_bytes_impl(
+        1 => {
+            wire__crate__api__signal_store__archive_signal_session_impl(ptr, rust_vec_len, data_len)
+        }
+        2 => wire__crate__api__sovereign_vault_cdr__cdr_sanitize_image_bytes_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        2 => wire__crate__api__signal_store__clear_all_signal_sessions_impl(
+        3 => wire__crate__api__signal_store__clear_all_signal_sessions_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        3 => wire__crate__api__signal_group__create_sender_key_distribution_impl(
+        4 => wire__crate__api__signal_group__create_sender_key_distribution_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        4 => wire__crate__api__signal_group__delete_sender_key_impl(ptr, rust_vec_len, data_len),
-        5 => {
+        5 => wire__crate__api__signal_group__delete_sender_key_impl(ptr, rust_vec_len, data_len),
+        6 => {
             wire__crate__api__signal_store__delete_signal_session_impl(ptr, rust_vec_len, data_len)
         }
-        6 => wire__crate__api__signal_store__establish_session_impl(ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__signal_group__export_sender_key_impl(ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__signal_store__export_session_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__signal_protocol__generate_identity_key_pair_impl(
+        7 => wire__crate__api__signal_store__establish_session_impl(ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__signal_group__export_sender_key_impl(ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__signal_store__export_session_impl(ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__signal_protocol__generate_identity_key_pair_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        10 => wire__crate__api__signal_protocol__generate_kyber_pre_key_impl(
+        11 => wire__crate__api__signal_protocol__generate_kyber_pre_key_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        11 => wire__crate__api__signal_protocol__generate_one_time_pre_key_impl(
+        12 => wire__crate__api__signal_protocol__generate_one_time_pre_key_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        12 => wire__crate__api__signal_protocol__generate_signed_pre_key_impl(
+        13 => wire__crate__api__signal_protocol__generate_signed_pre_key_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        13 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__signal_group__group_decrypt_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__signal_group__group_encrypt_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__signal_group__has_sender_key_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__signal_store__has_signal_session_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__signal_group__import_sender_key_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__signal_store__import_session_impl(ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__signal_store__init_signal_store_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__signal_protocol__ml_kem_1024_decapsulate_from_record_impl(
+        14 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__signal_group__group_decrypt_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__signal_group__group_encrypt_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__signal_group__has_sender_key_impl(ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__signal_store__has_signal_session_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__signal_group__import_sender_key_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__signal_store__import_session_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__signal_store__init_signal_store_impl(ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__signal_protocol__ml_kem_1024_decapsulate_from_record_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        23 => wire__crate__api__signal_protocol__ml_kem_1024_encapsulate_verified_impl(
+        24 => wire__crate__api__signal_protocol__ml_kem_1024_encapsulate_verified_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        24 => wire__crate__api__signal_group__process_sender_key_distribution_impl(
+        25 => wire__crate__api__signal_group__process_sender_key_distribution_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        25 => wire__crate__api__signal_store__reset_peer_identity_impl(ptr, rust_vec_len, data_len),
-        26 => {
+        26 => wire__crate__api__signal_store__reset_peer_identity_impl(ptr, rust_vec_len, data_len),
+        27 => {
             wire__crate__api__signal_group__reset_sender_key_store_impl(ptr, rust_vec_len, data_len)
         }
-        27 => wire__crate__api__signal_store__signal_decrypt_impl(ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__signal_store__signal_encrypt_impl(ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__signal_protocol__signal_protocol_version_impl(
+        28 => wire__crate__api__signal_store__signal_decrypt_impl(ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__signal_store__signal_encrypt_impl(ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__signal_protocol__signal_protocol_version_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        30 => wire__crate__api__signal_store__store_kyber_pre_key_impl(ptr, rust_vec_len, data_len),
-        31 => {
+        31 => wire__crate__api__signal_store__store_kyber_pre_key_impl(ptr, rust_vec_len, data_len),
+        32 => {
             wire__crate__api__signal_store__store_one_time_pre_key_impl(ptr, rust_vec_len, data_len)
         }
-        32 => {
+        33 => {
             wire__crate__api__signal_store__store_signed_pre_key_impl(ptr, rust_vec_len, data_len)
         }
-        33 => wire__crate__api__sovereign_vault_cdr__vault_active_key_handle_count_impl(
+        34 => wire__crate__api__sovereign_vault_cdr__vault_active_key_handle_count_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        34 => wire__crate__api__sovereign_vault_cdr__vault_derive_subkey_sha256_impl(
+        35 => wire__crate__api__sovereign_vault_cdr__vault_derive_subkey_sha256_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        35 => wire__crate__api__sovereign_vault_cdr__vault_import_secret_impl(
+        36 => wire__crate__api__sovereign_vault_cdr__vault_import_secret_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        36 => wire__crate__api__sovereign_vault_cdr__vault_purge_all_key_handles_impl(
+        37 => wire__crate__api__sovereign_vault_cdr__vault_purge_all_key_handles_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__api__sovereign_vault_cdr__vault_release_key_handle_impl(
+        38 => wire__crate__api__sovereign_vault_cdr__vault_release_key_handle_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        38 => wire__crate__api__signal_protocol__xeddsa_sign_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__signal_protocol__xeddsa_verify_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__signal_protocol__xeddsa_sign_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__signal_protocol__xeddsa_verify_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
