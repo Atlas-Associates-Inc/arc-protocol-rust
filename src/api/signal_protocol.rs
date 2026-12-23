@@ -28,7 +28,7 @@ pub fn generate_signed_pre_key(
 ) -> Result<SignalSignedPreKeyResult, String> {
     let parsed = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice());
     identity_key_pair_bytes.zeroize();
-    let identity_key_pair = parsed.map_err(|e| format!("Invalid identity key pair: {e}"))?;
+    let identity_key_pair = parsed.map_err(|_| "Invalid identity key pair".to_string())?;
 
     let signed_pre_key_pair = KeyPair::generate(&mut OsRng.unwrap_err());
     let signature = identity_key_pair
@@ -70,7 +70,7 @@ pub fn generate_kyber_pre_key(
 ) -> Result<SignalKyberPreKeyResult, String> {
     let parsed = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice());
     identity_key_pair_bytes.zeroize();
-    let identity_key_pair = parsed.map_err(|e| format!("Invalid identity key pair: {e}"))?;
+    let identity_key_pair = parsed.map_err(|_| "Invalid identity key pair".to_string())?;
 
     let kyber_record = KyberPreKeyRecord::generate(
         kem::KeyType::Kyber1024,
@@ -113,7 +113,7 @@ pub fn generate_kyber_pre_key(
 pub fn xeddsa_sign(mut identity_key_pair_bytes: Vec<u8>, data: Vec<u8>) -> Result<Vec<u8>, String> {
     let parsed = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice());
     identity_key_pair_bytes.zeroize();
-    let identity_key_pair = parsed.map_err(|e| format!("Invalid identity key pair: {e}"))?;
+    let identity_key_pair = parsed.map_err(|_| "Invalid identity key pair".to_string())?;
 
     let signature = identity_key_pair
         .private_key()
@@ -208,7 +208,7 @@ pub fn ml_kem_1024_decapsulate_from_record(
 
     let secret_key = record
         .secret_key()
-        .map_err(|e| format!("Failed to extract ML-KEM secret key: {e}"))?;
+        .map_err(|_| "Failed to extract ML-KEM key".to_string())?;
     if secret_key.key_type() != kem::KeyType::Kyber1024 {
         return Err("Unsupported KEM secret key type: expected Kyber1024".to_string());
     }

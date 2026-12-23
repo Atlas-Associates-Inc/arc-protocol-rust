@@ -136,7 +136,7 @@ pub fn init_signal_store(
 ) -> Result<(), String> {
     let parsed = IdentityKeyPair::try_from(identity_key_pair_bytes.as_slice());
     identity_key_pair_bytes.zeroize();
-    let identity_key_pair = parsed.map_err(|e| format!("Invalid identity key pair: {e}"))?;
+    let identity_key_pair = parsed.map_err(|_| "Invalid identity key pair".to_string())?;
 
     let store = InMemSignalProtocolStore::new(identity_key_pair, registration_id)
         .map_err(|e| format!("Failed to create store: {e}"))?;
@@ -164,7 +164,9 @@ pub fn store_signed_pre_key(
         })?;
     let parsed_priv = PrivateKey::deserialize(&private_key_bytes);
     private_key_bytes.zeroize();
-    let private_key = parsed_priv.map_err(|e| format!("Invalid private key: {e}"))?;
+    let Ok(private_key) = parsed_priv else {
+        return Err("Invalid prekey scalar".to_string());
+    };
 
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
@@ -207,7 +209,9 @@ pub fn store_one_time_pre_key(
         })?;
     let parsed_priv = PrivateKey::deserialize(&private_key_bytes);
     private_key_bytes.zeroize();
-    let private_key = parsed_priv.map_err(|e| format!("Invalid private key: {e}"))?;
+    let Ok(private_key) = parsed_priv else {
+        return Err("Invalid prekey scalar".to_string());
+    };
 
     let mut guard = STORE.lock().map_err(|e| format!("Lock error: {e}"))?;
     let store = guard.as_mut().ok_or("Store not initialized")?;
