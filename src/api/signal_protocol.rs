@@ -141,7 +141,7 @@ pub fn xeddsa_verify(
 /// libsignal のバージョン情報を返す（疎通確認用）
 #[frb(sync)]
 pub fn signal_protocol_version() -> String {
-    "libsignal-protocol v0.109.3 (PQXDH + SPQR Triple Ratchet + Sender Key)".to_string()
+    "libsignal-protocol v0.110.0 (PQXDH + SPQR Triple Ratchet + Sender Key)".to_string()
 }
 
 /// XEdDSA 署名検証付き ML-KEM-1024 カプセル化（PQ-Sealed Sender v4 用）

@@ -8,8 +8,8 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 flutter_rust_bridge = "=2.12.0"
-# Pinned Cargo.lock rev = ed4fb2a9f2d5b531db2bc16ecf047533aad185f1 (libsignal v0.109.3)
-libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.109.3" }
+# Pinned Cargo.lock rev = 8e12b1526f34313ca1d5a59dcea355e47caecde8 (libsignal v0.110.0)
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.110.0" }
 rand = "0.9"
 base64 = "0.23"
 tokio = { version = "1", features = ["rt"] }
